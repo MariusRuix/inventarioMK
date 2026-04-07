@@ -14,22 +14,62 @@ const props = defineProps({
   }
 })
 
-// Estado de la UI
+// Estado de Datos (Copia local para actualización reactiva)
+const localProducts = ref([...props.productos])
+
+// Estado de la UI de Ventas
 const searchQuery = ref('')
 const cart = reactive([])
 const loading = ref(false)
-const notification = reactive({ message: '', type: '' }) // success | error
+const notification = reactive({ message: '', type: '' })
+
+// Estado del Modal de Alta
+const isModalOpen = ref(false)
+const modalError = ref('')
+const saving = ref(false)
+const productForm = reactive({
+  nombre: '',
+  sku: '',
+  descripcion: '',
+  precio_venta_sugerido: '',
+  codigo_lote: '',
+  fecha_vencimiento: '',
+  cantidad: 1,
+  costo_adquisicion: ''
+})
 
 // Lógica de Búsqueda (Filtra por nombre o SKU)
 const filteredProducts = computed(() => {
   const query = searchQuery.value.toLowerCase().trim()
-  if (!query) return props.productos
+  if (!query) return localProducts.value
   
-  return props.productos.filter(p => 
+  return localProducts.value.filter(p => 
     p.nombre.toLowerCase().includes(query) || 
     p.sku.toLowerCase().includes(query)
   )
 })
+
+// Alta de Producto
+const guardarProducto = async () => {
+  saving.value = true
+  modalError.value = ''
+  
+  try {
+    const { data } = await axios.post('/api/products', productForm)
+    
+    // Actualización instantánea del catálogo
+    localProducts.value.unshift(data.data)
+    
+    // Feedback y Cierre
+    isModalOpen.value = false
+    Object.keys(productForm).forEach(key => productForm[key] = key === 'cantidad' ? 1 : '')
+    showNotification('¡Producto y Lote registrados con éxito!', 'success')
+  } catch (error) {
+    modalError.value = error.response?.data?.message || 'Error al guardar el producto.'
+  } finally {
+    saving.value = false
+  }
+}
 
 // Alerta Mary Kay: ¿Algún lote vence en los próximos 90 días?
 const checkExpiryAlert = (product) => {
@@ -51,7 +91,7 @@ const addToCart = (product) => {
     if (existing.cantidad < product.total_stock) {
       existing.cantidad++
     } else {
-      showNotification('Máximo stock alcanzado para este producto.', 'error')
+      showNotification('Máximo stock alcanzado.', 'error')
     }
   } else {
     cart.push({
@@ -80,10 +120,8 @@ const cartTotal = computed(() => {
   return cart.reduce((acc, item) => acc + (item.precio * item.cantidad), 0)
 })
 
-// Comunicación con Backend
 const confirmarVenta = async () => {
   if (cart.length === 0) return
-  
   loading.value = true
   notification.message = ''
   
@@ -92,14 +130,11 @@ const confirmarVenta = async () => {
       cliente_id: props.clienteId,
       productos: cart.map(i => ({ id: i.id, cantidad: i.cantidad }))
     }
-    
     const { data } = await axios.post('/api/sales', payload)
-    
     showNotification(`¡Venta #${data.data.transaccion_id} exitosa! Total: $${data.data.total}`, 'success')
-    cart.length = 0 // Limpiar carrito
+    cart.length = 0
   } catch (error) {
-    const errMsg = error.response?.data?.message || 'Error al procesar la venta.'
-    showNotification(errMsg, 'error')
+    showNotification(error.response?.data?.message || 'Error al procesar la venta.', 'error')
   } finally {
     loading.value = false
   }
@@ -108,9 +143,7 @@ const confirmarVenta = async () => {
 const showNotification = (msg, type) => {
   notification.message = msg
   notification.type = type
-  if (type === 'success') {
-    setTimeout(() => notification.message = '', 6000)
-  }
+  if (type === 'success') setTimeout(() => notification.message = '', 6000)
 }
 </script>
 
@@ -120,18 +153,28 @@ const showNotification = (msg, type) => {
     <!-- Columna Izquierda: Catálogo -->
     <div class="flex-1 space-y-6">
       <header class="flex justify-between items-end border-b border-slate-200 pb-4">
-        <div>
+        <div class="space-y-1">
           <h1 class="text-3xl font-black text-slate-900 tracking-tight">Mary Kay <span class="text-pink-600">Terminal</span></h1>
           <p class="text-slate-500 font-medium">Gestión de Inventario y Ventas</p>
         </div>
-        <div class="w-72 relative">
-          <input 
-            v-model="searchQuery"
-            type="text" 
-            placeholder="Buscar por Nombre o SKU..."
-            class="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-200 rounded-xl shadow-sm focus:ring-2 focus:ring-pink-500 outline-none transition"
-          />
-          <span class="absolute left-3 top-3 text-slate-400">🔍</span>
+        
+        <div class="flex items-center gap-4">
+          <div class="w-72 relative">
+            <input 
+              v-model="searchQuery"
+              type="text" 
+              placeholder="Buscar por Nombre o SKU..."
+              class="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-200 rounded-xl shadow-sm focus:ring-2 focus:ring-pink-500 outline-none transition"
+            />
+            <span class="absolute left-3 top-3 text-slate-400">🔍</span>
+          </div>
+
+          <button 
+            @click="isModalOpen = true"
+            class="px-5 py-2.5 bg-pink-600 text-white font-bold rounded-xl hover:bg-pink-700 transition-all shadow-lg shadow-pink-100 flex items-center gap-2 active:scale-95"
+          >
+            <span class="text-xl">+</span> Nuevo Producto / Pedido
+          </button>
         </div>
       </header>
 
@@ -141,7 +184,6 @@ const showNotification = (msg, type) => {
           :key="product.id"
           class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-xl hover:-translate-y-1 transition-all duration-300 group overflow-hidden relative"
         >
-          <!-- Badge de Caducidad -->
           <div v-if="checkExpiryAlert(product)" class="absolute top-0 right-0">
              <span class="bg-yellow-400 text-yellow-900 text-[10px] font-black px-3 py-1 rounded-bl-xl uppercase tracking-tighter shadow-sm">
                 ⚠️ Próximo a vencer
@@ -236,6 +278,77 @@ const showNotification = (msg, type) => {
         </div>
       </div>
     </div>
+
+    <!-- Modal de Nuevo Producto -->
+    <div v-if="isModalOpen" class="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md transition-all">
+      <div class="bg-white w-full max-w-2xl rounded-[2.5rem] shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200 border border-slate-200">
+        <div class="bg-slate-900 p-8 text-white flex justify-between items-center">
+          <div>
+            <h2 class="text-2xl font-black uppercase tracking-tight">Alta de Inventario</h2>
+            <p class="text-slate-400 text-xs font-bold">REGISTRO DE PRODUCTO Y LOTE INICIAL</p>
+          </div>
+          <button @click="isModalOpen = false" class="text-white/50 hover:text-white text-4xl leading-none">&times;</button>
+        </div>
+
+        <form @submit.prevent="guardarProducto" class="p-8 space-y-8 max-h-[70vh] overflow-y-auto custom-scrollbar">
+          <div class="space-y-4">
+            <h3 class="text-pink-600 text-[10px] font-black uppercase tracking-widest border-b border-pink-100 pb-2">1. Datos del Producto</h3>
+            <div class="grid grid-cols-2 gap-6">
+              <div class="col-span-2">
+                <label class="block text-xs font-bold text-slate-500 mb-1.5 uppercase">Nombre Comercial</label>
+                <input v-model="productForm.nombre" required type="text" placeholder="Ej: Suero C+E TimeWise" class="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl outline-none focus:ring-2 focus:ring-pink-500 transition" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-500 mb-1.5 uppercase">SKU (Código MK)</label>
+                <input v-model="productForm.sku" required type="text" placeholder="10-XXXX" class="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl outline-none focus:ring-2 focus:ring-pink-500 transition" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-500 mb-1.5 uppercase">Precio Venta Sugerido ($)</label>
+                <input v-model="productForm.precio_venta_sugerido" required type="number" step="0.01" placeholder="0.00" class="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl outline-none focus:ring-2 focus:ring-pink-500 transition" />
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-4">
+            <h3 class="text-pink-600 text-[10px] font-black uppercase tracking-widest border-b border-pink-100 pb-2">2. Información del Lote</h3>
+            <div class="grid grid-cols-2 gap-6">
+              <div>
+                <label class="block text-xs font-bold text-slate-500 mb-1.5 uppercase">Código de Lote</label>
+                <input v-model="productForm.codigo_lote" required type="text" placeholder="ABC12" class="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl outline-none focus:ring-2 focus:ring-pink-500 transition" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-500 mb-1.5 uppercase">Fecha de Caducidad</label>
+                <input v-model="productForm.fecha_vencimiento" required type="date" class="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl outline-none focus:ring-2 focus:ring-pink-500 transition text-slate-600" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-500 mb-1.5 uppercase">Cantidad Recibida</label>
+                <input v-model="productForm.cantidad" required type="number" min="1" class="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl outline-none focus:ring-2 focus:ring-pink-500 transition" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-500 mb-1.5 uppercase">Costo de Adquisición ($)</label>
+                <input v-model="productForm.costo_adquisicion" required type="number" step="0.01" placeholder="0.00" class="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl outline-none focus:ring-2 focus:ring-pink-500 transition" />
+              </div>
+            </div>
+          </div>
+
+          <div v-if="modalError" class="p-4 bg-rose-50 text-rose-700 text-xs font-bold rounded-2xl border border-rose-200 animate-pulse-once">
+            ⚠️ ERROR: {{ modalError }}
+          </div>
+
+          <div class="flex gap-4 pt-4 border-t">
+            <button type="button" @click="isModalOpen = false" class="flex-1 py-4 font-black text-slate-400 hover:text-slate-600 transition uppercase tracking-widest text-xs">Cancelar</button>
+            <button 
+              type="submit" 
+              :disabled="saving"
+              class="flex-[2] py-4 bg-pink-600 text-white font-black rounded-2xl hover:bg-pink-700 transition-all shadow-xl shadow-pink-100 active:scale-95 disabled:bg-slate-300 flex items-center justify-center gap-3 uppercase tracking-widest text-sm"
+            >
+              <span v-if="saving" class="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
+              {{ saving ? 'Registrando...' : 'Confirmar Ingreso' }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -251,4 +364,13 @@ const showNotification = (msg, type) => {
   100% { transform: scale(1); }
 }
 .animate-pulse-once { animation: pulse-once 0.4s ease-in-out 1; }
+
+.animate-in {
+  animation: fadeIn 0.3s ease-out;
+}
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 </style>
+
