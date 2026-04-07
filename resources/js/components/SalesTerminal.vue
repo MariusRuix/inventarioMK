@@ -71,6 +71,48 @@ const guardarProducto = async () => {
   }
 }
 
+// Estado del Modal de Reabastecimiento
+const isReplenishModalOpen = ref(false)
+const replenishSaving = ref(false)
+const replenishError = ref('')
+const selectedProduct = ref(null)
+const replenishForm = reactive({
+  codigo_lote: '',
+  fecha_vencimiento: '',
+  cantidad: 1,
+  costo_adquisicion: ''
+})
+
+const openReplenishModal = (product) => {
+  selectedProduct.value = product
+  replenishError.value = ''
+  isReplenishModalOpen.value = true
+}
+
+const agregarLote = async () => {
+  replenishSaving.value = true
+  replenishError.value = ''
+  try {
+    const payload = { ...replenishForm, producto_id: selectedProduct.value.id }
+    const { data } = await axios.post('/api/products/add-batch', payload)
+    
+    // Actualizar stock localmente
+    const pIndex = localProducts.value.findIndex(p => p.id === selectedProduct.value.id)
+    if (pIndex !== -1) {
+      localProducts.value[pIndex].total_stock = data.data.total_stock
+      localProducts.value[pIndex].lotes = data.data.lotes
+    }
+    
+    isReplenishModalOpen.value = false
+    Object.keys(replenishForm).forEach(key => replenishForm[key] = key === 'cantidad' ? 1 : '')
+    showNotification(`Stock de "${selectedProduct.value.nombre}" actualizado.`, 'success')
+  } catch (error) {
+    replenishError.value = error.response?.data?.message || 'Error al reabastecer.'
+  } finally {
+    replenishSaving.value = false
+  }
+}
+
 // Alerta Mary Kay: ¿Algún lote vence en los próximos 90 días?
 const checkExpiryAlert = (product) => {
   const ninetyDaysInMs = 90 * 24 * 60 * 60 * 1000
@@ -132,6 +174,15 @@ const confirmarVenta = async () => {
     }
     const { data } = await axios.post('/api/sales', payload)
     showNotification(`¡Venta #${data.data.transaccion_id} exitosa! Total: $${data.data.total}`, 'success')
+    
+    // Actualizar stock local tras la venta
+    data.data.detalles.forEach(detalle => {
+      const p = localProducts.value.find(prod => prod.id === detalle.producto_id)
+      if (p) {
+        p.total_stock -= detalle.cantidad
+      }
+    })
+
     cart.length = 0
   } catch (error) {
     showNotification(error.response?.data?.message || 'Error al procesar la venta.', 'error')
@@ -184,6 +235,14 @@ const showNotification = (msg, type) => {
           :key="product.id"
           class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-xl hover:-translate-y-1 transition-all duration-300 group overflow-hidden relative"
         >
+          <button 
+            @click.stop="openReplenishModal(product)"
+            class="absolute top-4 left-4 p-2 bg-slate-50 text-slate-400 rounded-lg hover:bg-pink-50 hover:text-pink-600 transition-all opacity-0 group-hover:opacity-100 z-10 shadow-sm"
+            title="Reabastecer Stock"
+          >
+            📦
+          </button>
+
           <div v-if="checkExpiryAlert(product)" class="absolute top-0 right-0">
              <span class="bg-yellow-400 text-yellow-900 text-[10px] font-black px-3 py-1 rounded-bl-xl uppercase tracking-tighter shadow-sm">
                 ⚠️ Próximo a vencer
@@ -349,6 +408,52 @@ const showNotification = (msg, type) => {
         </form>
       </div>
     </div>
+
+    <!-- Modal de Reabastecimiento Rápido -->
+    <div v-if="isReplenishModalOpen" class="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md transition-all">
+      <div class="bg-white w-full max-w-lg rounded-[2.5rem] shadow-2xl overflow-hidden border border-slate-200 animate-in zoom-in-95 duration-200">
+        <div class="bg-slate-900 p-8 text-white">
+          <h2 class="text-xl font-black uppercase tracking-tight">Reabastecer Stock</h2>
+          <p class="text-pink-500 text-xs font-bold tracking-widest">{{ selectedProduct?.nombre }} ({{ selectedProduct?.sku }})</p>
+        </div>
+
+        <form @submit.prevent="agregarLote" class="p-8 space-y-6">
+          <div class="grid grid-cols-2 gap-4">
+            <div class="col-span-2">
+              <label class="block text-xs font-bold text-slate-500 mb-1 uppercase tracking-widest">Código de Lote</label>
+              <input v-model="replenishForm.codigo_lote" required type="text" placeholder="LOTE-XXX" class="w-full p-4 bg-slate-50 border rounded-2xl outline-none focus:ring-2 focus:ring-pink-500 transition" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-500 mb-1 uppercase tracking-widest">Vencimiento</label>
+              <input v-model="replenishForm.fecha_vencimiento" required type="date" class="w-full p-4 bg-slate-50 border rounded-2xl outline-none focus:ring-2 focus:ring-pink-500 transition select-none" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-500 mb-1 uppercase tracking-widest">Cantidad</label>
+              <input v-model="replenishForm.cantidad" required type="number" min="1" class="w-full p-4 bg-slate-50 border rounded-2xl outline-none focus:ring-2 focus:ring-pink-500 transition" />
+            </div>
+            <div class="col-span-2">
+              <label class="block text-xs font-bold text-slate-500 mb-1 uppercase tracking-widest">Costo Adquisición Total ($)</label>
+              <input v-model="replenishForm.costo_adquisicion" required type="number" step="0.01" placeholder="0.00" class="w-full p-4 bg-slate-50 border rounded-2xl outline-none focus:ring-2 focus:ring-pink-500 transition" />
+            </div>
+          </div>
+
+          <div v-if="replenishError" class="p-4 bg-rose-50 text-rose-700 text-xs font-bold rounded-2xl border border-rose-200 animate-pulse-once">
+            ⚠️ {{ replenishError }}
+          </div>
+
+          <div class="flex gap-4">
+            <button type="button" @click="isReplenishModalOpen = false" class="flex-1 py-4 font-black text-slate-400 hover:text-slate-600 transition uppercase tracking-widest text-[10px]">Cancelar</button>
+            <button 
+              type="submit" 
+              :disabled="replenishSaving"
+              class="flex-[2] py-4 bg-pink-600 text-white font-black rounded-2xl hover:bg-pink-700 transition-all shadow-xl shadow-pink-100 active:scale-95 disabled:bg-slate-300 uppercase tracking-widest text-xs"
+            >
+              {{ replenishSaving ? 'Guardando...' : 'Añadir Stock' }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -373,4 +478,5 @@ const showNotification = (msg, type) => {
   to { opacity: 1; }
 }
 </style>
+
 

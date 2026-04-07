@@ -57,4 +57,42 @@ class ProductManagementController extends Controller
             ], 400);
         }
     }
+
+    /**
+     * Reabastece un producto existente añadiendo un nuevo lote.
+     */
+    public function addBatch(Request $request)
+    {
+        $request->validate([
+            'producto_id'       => 'required|exists:productos,id',
+            'codigo_lote'       => 'required|string|unique:lote_productos,codigo_lote',
+            'fecha_vencimiento' => 'required|date|after:today',
+            'cantidad'          => 'required|integer|min:1',
+            'costo_adquisicion' => 'required|numeric|min:0',
+        ]);
+
+        try {
+            $producto = Producto::findOrFail($request->producto_id);
+
+            $producto->lotes()->create([
+                'codigo_lote'       => $request->codigo_lote,
+                'fecha_vencimiento' => $request->fecha_vencimiento,
+                'stock_actual'      => $request->cantidad,
+                'costo_adquisicion' => $request->costo_adquisicion,
+                'fecha_ingreso'     => now(),
+            ]);
+
+            return response()->json([
+                'status'  => 'success',
+                'message' => 'Stock reabastecido con éxito.',
+                'data'    => $producto->append('total_stock')
+            ], 201);
+            
+        } catch (\Exception $e) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Fallo al reabastecer stock: '.$e->getMessage()
+            ], 400);
+        }
+    }
 }
