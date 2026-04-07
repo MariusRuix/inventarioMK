@@ -1,0 +1,254 @@
+<script setup>
+import { ref, reactive, computed } from 'vue'
+import axios from 'axios'
+
+const props = defineProps({
+  productos: {
+    type: Array,
+    required: true,
+    default: () => []
+  },
+  clienteId: {
+    type: Number,
+    required: true
+  }
+})
+
+// Estado de la UI
+const searchQuery = ref('')
+const cart = reactive([])
+const loading = ref(false)
+const notification = reactive({ message: '', type: '' }) // success | error
+
+// Lógica de Búsqueda (Filtra por nombre o SKU)
+const filteredProducts = computed(() => {
+  const query = searchQuery.value.toLowerCase().trim()
+  if (!query) return props.productos
+  
+  return props.productos.filter(p => 
+    p.nombre.toLowerCase().includes(query) || 
+    p.sku.toLowerCase().includes(query)
+  )
+})
+
+// Alerta Mary Kay: ¿Algún lote vence en los próximos 90 días?
+const checkExpiryAlert = (product) => {
+  const ninetyDaysInMs = 90 * 24 * 60 * 60 * 1000
+  const now = new Date().getTime()
+  
+  return product.lotes?.some(lote => {
+    const expiry = new Date(lote.fecha_vencimiento).getTime()
+    const diff = expiry - now
+    return diff > 0 && diff < ninetyDaysInMs
+  })
+}
+
+// Gestión del Carrito
+const addToCart = (product) => {
+  const existing = cart.find(item => item.id === product.id)
+  
+  if (existing) {
+    if (existing.cantidad < product.total_stock) {
+      existing.cantidad++
+    } else {
+      showNotification('Máximo stock alcanzado para este producto.', 'error')
+    }
+  } else {
+    cart.push({
+      id: product.id,
+      sku: product.sku,
+      nombre: product.nombre,
+      precio: parseFloat(product.precio_venta_sugerido),
+      cantidad: 1,
+      max_stock: product.total_stock
+    })
+  }
+}
+
+const updateQuantity = (item, delta) => {
+  const newQty = item.cantidad + delta
+  if (newQty >= 1 && newQty <= item.max_stock) {
+    item.cantidad = newQty
+  }
+}
+
+const removeFromCart = (index) => {
+  cart.splice(index, 1)
+}
+
+const cartTotal = computed(() => {
+  return cart.reduce((acc, item) => acc + (item.precio * item.cantidad), 0)
+})
+
+// Comunicación con Backend
+const confirmarVenta = async () => {
+  if (cart.length === 0) return
+  
+  loading.value = true
+  notification.message = ''
+  
+  try {
+    const payload = {
+      cliente_id: props.clienteId,
+      productos: cart.map(i => ({ id: i.id, cantidad: i.cantidad }))
+    }
+    
+    const { data } = await axios.post('/api/sales', payload)
+    
+    showNotification(`¡Venta #${data.data.transaccion_id} exitosa! Total: $${data.data.total}`, 'success')
+    cart.length = 0 // Limpiar carrito
+  } catch (error) {
+    const errMsg = error.response?.data?.message || 'Error al procesar la venta.'
+    showNotification(errMsg, 'error')
+  } finally {
+    loading.value = false
+  }
+}
+
+const showNotification = (msg, type) => {
+  notification.message = msg
+  notification.type = type
+  if (type === 'success') {
+    setTimeout(() => notification.message = '', 6000)
+  }
+}
+</script>
+
+<template>
+  <div class="flex flex-col lg:flex-row gap-8 p-8 min-h-screen bg-slate-50 font-sans">
+    
+    <!-- Columna Izquierda: Catálogo -->
+    <div class="flex-1 space-y-6">
+      <header class="flex justify-between items-end border-b border-slate-200 pb-4">
+        <div>
+          <h1 class="text-3xl font-black text-slate-900 tracking-tight">Mary Kay <span class="text-pink-600">Terminal</span></h1>
+          <p class="text-slate-500 font-medium">Gestión de Inventario y Ventas</p>
+        </div>
+        <div class="w-72 relative">
+          <input 
+            v-model="searchQuery"
+            type="text" 
+            placeholder="Buscar por Nombre o SKU..."
+            class="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-200 rounded-xl shadow-sm focus:ring-2 focus:ring-pink-500 outline-none transition"
+          />
+          <span class="absolute left-3 top-3 text-slate-400">🔍</span>
+        </div>
+      </header>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-6">
+        <div 
+          v-for="product in filteredProducts" 
+          :key="product.id"
+          class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-xl hover:-translate-y-1 transition-all duration-300 group overflow-hidden relative"
+        >
+          <!-- Badge de Caducidad -->
+          <div v-if="checkExpiryAlert(product)" class="absolute top-0 right-0">
+             <span class="bg-yellow-400 text-yellow-900 text-[10px] font-black px-3 py-1 rounded-bl-xl uppercase tracking-tighter shadow-sm">
+                ⚠️ Próximo a vencer
+             </span>
+          </div>
+
+          <div class="space-y-3">
+            <span class="text-[10px] font-bold text-pink-500 uppercase tracking-widest">{{ product.sku }}</span>
+            <h3 class="text-lg font-bold text-slate-800 leading-tight group-hover:text-pink-600 transition-colors">{{ product.nombre }}</h3>
+            
+            <div class="flex justify-between items-center pt-2">
+              <span class="text-2xl font-black text-slate-900">${{ product.precio_venta_sugerido }}</span>
+              <div class="text-right">
+                <p class="text-[10px] text-slate-400 font-bold uppercase">Stock Disponible</p>
+                <p class="text-sm font-black" :class="product.total_stock > 0 ? 'text-slate-600' : 'text-red-500'">
+                  {{ product.total_stock }} unidades
+                </p>
+              </div>
+            </div>
+
+            <button 
+              @click="addToCart(product)"
+              :disabled="product.total_stock <= 0"
+              class="w-full py-3 rounded-xl font-black text-sm transition-all flex items-center justify-center gap-2"
+              :class="product.total_stock > 0 
+                ? 'bg-pink-600 text-white hover:bg-pink-700 shadow-md shadow-pink-100 active:scale-95' 
+                : 'bg-slate-100 text-slate-400 cursor-not-allowed'"
+            >
+              {{ product.total_stock > 0 ? 'AGREGAR AL CARRITO' : 'AGOTADO' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Columna Derecha: Resumen de Venta -->
+    <div class="w-full lg:w-[400px]">
+      <div class="bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden sticky top-8">
+        <div class="bg-slate-900 p-6 text-white text-center">
+          <h2 class="text-xl font-black tracking-wider uppercase">Resumen de Venta</h2>
+          <p class="text-slate-400 text-xs font-bold mt-1">CLIENTE ID: {{ clienteId }}</p>
+        </div>
+
+        <div class="p-6 h-[400px] overflow-y-auto custom-scrollbar">
+          <div v-if="cart.length === 0" class="flex flex-col items-center justify-center h-full text-slate-300 space-y-4">
+            <span class="text-6xl">🛍️</span>
+            <p class="font-bold text-slate-400 uppercase tracking-widest text-xs">Carrito Vacío</p>
+          </div>
+
+          <div v-else class="space-y-6">
+            <div v-for="(item, index) in cart" :key="item.id" class="flex justify-between items-start group">
+              <div class="space-y-1">
+                <p class="font-bold text-slate-800 leading-tight">{{ item.nombre }}</p>
+                <div class="flex items-center gap-3">
+                  <div class="flex items-center bg-slate-50 border border-slate-200 rounded-lg p-1">
+                    <button @click="updateQuantity(item, -1)" class="w-6 h-6 flex items-center justify-center hover:bg-white rounded hover:shadow-sm text-slate-500">-</button>
+                    <span class="w-8 text-center text-xs font-black">{{ item.cantidad }}</span>
+                    <button @click="updateQuantity(item, 1)" class="w-6 h-6 flex items-center justify-center hover:bg-white rounded hover:shadow-sm text-slate-500">+</button>
+                  </div>
+                  <span class="text-xs font-bold text-slate-400">@ ${{ item.precio }}</span>
+                </div>
+              </div>
+              <div class="text-right space-y-1">
+                <p class="font-black text-slate-900">${{ (item.precio * item.cantidad).toFixed(2) }}</p>
+                <button @click="removeFromCart(index)" class="text-[10px] text-red-400 font-bold hover:text-red-600 uppercase">Eliminar</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="p-6 bg-slate-50 border-t border-slate-200 space-y-4">
+          <div class="flex justify-between items-center px-2">
+            <span class="text-slate-500 uppercase text-xs font-black tracking-widest">Total a Pagar</span>
+            <span class="text-4xl font-black text-slate-900 tracking-tighter">${{ cartTotal.toFixed(2) }}</span>
+          </div>
+
+          <div v-if="notification.message" 
+            :class="notification.type === 'success' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'"
+            class="p-4 rounded-2xl border text-xs font-bold animate-pulse-once"
+          >
+            {{ notification.message }}
+          </div>
+
+          <button 
+            @click="confirmarVenta"
+            :disabled="cart.length === 0 || loading"
+            class="w-full py-5 rounded-2xl bg-pink-600 text-white font-black text-lg hover:bg-pink-700 disabled:bg-slate-200 disabled:text-slate-400 transition-all shadow-xl shadow-pink-100 flex items-center justify-center gap-3 active:scale-95"
+          >
+            <span v-if="loading" class="w-5 h-5 border-4 border-white/30 border-t-white rounded-full animate-spin"></span>
+            {{ loading ? 'PROCESANDO...' : 'CONFIRMAR VENTA' }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.custom-scrollbar::-webkit-scrollbar { width: 4px; }
+.custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+.custom-scrollbar::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 10px; }
+.custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #cbd5e1; }
+
+@keyframes pulse-once {
+  0% { transform: scale(1); }
+  50% { transform: scale(1.02); }
+  100% { transform: scale(1); }
+}
+.animate-pulse-once { animation: pulse-once 0.4s ease-in-out 1; }
+</style>
